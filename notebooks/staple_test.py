@@ -104,6 +104,18 @@ def load_potential(spec: str, kwargs: dict):
     return getattr(module, class_name)(**kwargs)
 
 
+def set_potential_params(potential, overrides: dict) -> None:
+    """Update `potential.params` in place; unknown keys are an error, not a silent no-op."""
+    params = getattr(potential, "params", None)
+    if not isinstance(params, dict):
+        raise ValueError("--pot-params: {} has no `params` dict".format(type(potential).__name__))
+    unknown = sorted(set(overrides) - set(params))
+    if unknown:
+        raise ValueError("--pot-params: unknown key(s) {} for {}; valid keys: {}".format(
+            unknown, type(potential).__name__, sorted(params)))
+    params.update(overrides)
+
+
 def parse_key_values(pairs: list[str], option: str) -> dict:
     """KEY=VALUE pairs to a dict; values are Python literals, otherwise kept as strings."""
     out = {}
@@ -276,6 +288,12 @@ def parse_args() -> argparse.Namespace:
         help="Constructor arguments of --potential (Python literals).",
     )
     parser.add_argument(
+        "--pot-params", nargs="+", default=[], metavar="KEY=VALUE",
+        help="Override entries of the potential's `params` dict (Python literals), for the "
+             "mode's default potential or for --potential, e.g. deltaf=2.2. Only existing "
+             "keys are accepted.",
+    )
+    parser.add_argument(
         "--set", nargs="+", default=[], metavar="KEY=VALUE", dest="overrides",
         help="Override any simulation setting (Python literals), e.g. temperature=0.05 "
              "p_shoot=0.9 max_len=200000 zero_left=0.1 v_ord=False. Applied last.",
@@ -319,11 +337,18 @@ def main() -> None:
         settings["method"] = "restart"
     if args.potential is not None:
         settings["potential"] = load_potential(args.potential, parse_key_values(args.pot_kwargs, "--pot-kwargs"))
+    if args.pot_params:
+        set_potential_params(settings["potential"], parse_key_values(args.pot_params, "--pot-params"))
     settings.update(parse_key_values(args.overrides, "--set"))
 
     logger = configure_logging(work_dir / "logging.log")
     logger.info("\ninterfaces = {}\n".format(intfs) + "timestep = {}\n".format(settings["dt"]))
-    
+    # The potential object only shows up as a repr in "Full settings", so record its
+    # parameters explicitly; earlier runs could not be reconstructed from their logs.
+    pot = settings.get("potential")
+    logger.info("potential = {}.{} params = {}".format(
+        type(pot).__module__, type(pot).__name__, getattr(pot, "params", None)))
+
     sim = Simulation(settings)
     logger.info("Full settings:\n{}".format(sim.settings))
 
